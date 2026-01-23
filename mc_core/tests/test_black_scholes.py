@@ -63,8 +63,8 @@ class TestBlackScholesPut:
     def test_deep_itm_put(self):
         """Test deep ITM put approaches intrinsic value."""
         price = black_scholes_put(S=50, K=100, T=1.0, r=0.05, q=0.0, sigma=0.2)
-        intrinsic = 100 - 50
-        assert price > intrinsic * np.exp(-0.05)
+        lower_bound = 100 * np.exp(-0.05) - 50 * np.exp(0.0)
+        assert price >= lower_bound - 1e-12
 
     def test_deep_otm_put(self):
         """Test deep OTM put approaches zero."""

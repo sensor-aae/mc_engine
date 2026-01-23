@@ -63,6 +63,8 @@ yarn-error.log*
 frontend/.next/
 frontend/out/
 frontend/node_modules/
+!frontend/src/lib/
+!frontend/src/lib/**
 
 # Supabase
 .supabase/
