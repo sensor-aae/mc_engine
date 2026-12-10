@@ -160,4 +160,6 @@ See `.env.example` for all configuration options:
 
 ## License
 
-MIT
+Amanda Achiangia reserves all rights in the original project materials she owns. Commercial use requires her prior express written permission. See [LICENSE](LICENSE) for the full terms.
+
+Any rights validly granted for earlier versions remain in effect for those versions.
