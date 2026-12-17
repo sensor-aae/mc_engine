@@ -57,7 +57,7 @@ class VarianceReductionConfig:
     antithetic : bool
         Use antithetic variates
     control_variate : bool
-        Use control variate (Black-Scholes benchmark)
+        Use the matching European option as a Black-Scholes control variate
     """
 
     antithetic: bool = False
@@ -147,28 +147,31 @@ class MonteCarloEngine:
         if variance_reduction is None:
             variance_reduction = VarianceReductionConfig()
 
-        rng = np.random.default_rng(self._seed)
+        seed = np.random.SeedSequence(self._seed)
+        rng = np.random.default_rng(seed)
+        discount = np.exp(-self._model.r * T)
+        use_antithetic = variance_reduction.antithetic
         american_policy = None
+        american_beta = american_control_price = 0.0
         if isinstance(payoff, AmericanOption):
             if n_paths < 2 or n_steps < 2:
                 raise ValueError("American options require at least two paths and two steps")
-            if variance_reduction.control_variate:
-                raise ValueError("Control variates are unavailable for American options")
             american_policy = self._fit_american_policy(payoff, T, n_paths, n_steps, rng)
+            if variance_reduction.control_variate:
+                pilot_rng = np.random.default_rng(seed.spawn(1)[0])
+                american_beta, american_control_price = self._fit_american_control(
+                    payoff, american_policy, T, n_paths, n_steps, use_antithetic, pilot_rng
+                )
 
-        discount = np.exp(-self._model.r * T)
-        use_antithetic = variance_reduction.antithetic
-
-        use_control = (
+        use_european_control = (
             variance_reduction.control_variate
             and isinstance(self._model.vol_model, ConstantVol)
             and isinstance(payoff, (EuropeanCall, EuropeanPut))
         )
         # Limit the number of time-step values held in memory at once.
         # The European control variate fits one coefficient across all paths.
-        paths_per_batch = n_paths if use_control else max(
-            1, 1_000_000 // (n_steps * (2 if use_antithetic else 1))
-        )
+        batch_size = self._paths_per_batch(n_steps, use_antithetic)
+        paths_per_batch = n_paths if use_european_control else batch_size
         discounted_payoffs = np.empty(n_paths, dtype=np.float64)
         for offset in range(0, n_paths, paths_per_batch):
             count = min(paths_per_batch, n_paths - offset)
@@ -185,8 +188,13 @@ class MonteCarloEngine:
             else:
                 payoffs = discount * payoff.compute(paths)
             if use_antithetic:
-                payoffs = 0.5 * (payoffs[:count] + payoffs[count:])
-            if use_control and isinstance(payoff, (EuropeanCall, EuropeanPut)):
+                payoffs = self._average_pairs(payoffs)
+            if american_beta and isinstance(payoff, AmericanOption):
+                control = discount * payoff.exercise_value(paths.terminal_prices)
+                if use_antithetic:
+                    control = self._average_pairs(control)
+                payoffs -= american_beta * (control - american_control_price)
+            if use_european_control and isinstance(payoff, (EuropeanCall, EuropeanPut)):
                 payoffs = self._apply_control_variate(payoffs, payoff, T, paths)
             discounted_payoffs[offset:offset + count] = payoffs
             del paths
@@ -237,6 +245,66 @@ class MonteCarloEngine:
         )
         return policy.select(payoff, selection_paths, self._model.r)
 
+    @staticmethod
+    def _paths_per_batch(n_steps: int, antithetic: bool) -> int:
+        return max(1, 1_000_000 // (n_steps * (2 if antithetic else 1)))
+
+    @staticmethod
+    def _average_pairs(values: NDArray[np.float64]) -> NDArray[np.float64]:
+        n = len(values) // 2
+        return 0.5 * (values[:n] + values[n:])
+
+    @staticmethod
+    def _control_coefficient(
+        payoffs: NDArray[np.float64], control: NDArray[np.float64]
+    ) -> float:
+        if len(control) < 2:
+            return 0.0
+        covariance = np.cov(payoffs, control)
+        variance = covariance[1, 1]
+        return float(covariance[0, 1] / variance) if variance > 1e-10 else 0.0
+
+    def _fit_american_control(
+        self,
+        payoff: AmericanOption,
+        policy: AmericanExercisePolicy,
+        T: float,
+        n_paths: int,
+        n_steps: int,
+        antithetic: bool,
+        rng: np.random.Generator,
+    ) -> tuple[float, float]:
+        """Fit the control coefficient on paths separate from pricing and policy fitting."""
+        if policy.exercise_now:
+            return 0.0, 0.0
+
+        # GBM uses the left endpoint of each time step. Its European terminal
+        # payoff has a Black–Scholes price at the RMS volatility on that grid.
+        times = np.linspace(0, T, n_steps + 1)[:-1]
+        sigmas = self._model.vol_model.sigma_grid(times)
+        sigma = float(np.sqrt(np.mean(sigmas**2)))
+        if sigma == 0:
+            return 0.0, 0.0
+
+        benchmark = (
+            black_scholes_call if payoff.option_type is OptionType.CALL else black_scholes_put
+        )
+        control_price = benchmark(
+            self._model.S0, payoff.strike, T, self._model.r, self._model.q, sigma
+        )
+        if not policy.continuation:
+            # If the fitted rule waits until expiry, the two payoffs coincide.
+            return 1.0, control_price
+
+        pilot_count = min(max(n_paths, 512), 4_096, self._paths_per_batch(n_steps, antithetic))
+        paths = self._model.simulate(pilot_count, n_steps, T, seed=rng, antithetic=antithetic)
+        payoffs = policy.discounted_payoffs(payoff, paths, self._model.r)
+        control = np.exp(-self._model.r * T) * payoff.exercise_value(paths.terminal_prices)
+        if antithetic:
+            payoffs = self._average_pairs(payoffs)
+            control = self._average_pairs(control)
+        return self._control_coefficient(payoffs, control), control_price
+
     def _apply_control_variate(
         self,
         discounted_payoffs: NDArray[np.float64],
@@ -244,15 +312,7 @@ class MonteCarloEngine:
         T: float,
         paths: SimulationPaths,
     ) -> NDArray[np.float64]:
-        """
-        Apply control variate technique using Black-Scholes as control.
-
-        Uses the terminal stock price as control variate with known
-        expected value under risk-neutral measure.
-
-        For European options with constant volatility, we can use the
-        BS price directly as control.
-        """
+        """Adjust European payoff samples using their known Black–Scholes mean."""
         if not isinstance(self._model.vol_model, ConstantVol):
             return discounted_payoffs
 
@@ -276,21 +336,12 @@ class MonteCarloEngine:
 
         if len(control_values) != len(discounted_payoffs):
             if len(control_values) == 2 * len(discounted_payoffs):
-                n = len(discounted_payoffs)
-                control_values = 0.5 * (control_values[:n] + control_values[n:])
+                control_values = self._average_pairs(control_values)
             else:
                 return discounted_payoffs
 
-        cov_matrix = np.cov(discounted_payoffs, control_values)
-        if cov_matrix.shape == (2, 2):
-            var_control = cov_matrix[1, 1]
-            if var_control > 1e-10:
-                cov_xy = cov_matrix[0, 1]
-                beta = cov_xy / var_control
-                adjusted_payoffs = discounted_payoffs - beta * (control_values - bs_price)
-                return adjusted_payoffs
-
-        return discounted_payoffs
+        beta = self._control_coefficient(discounted_payoffs, control_values)
+        return discounted_payoffs - beta * (control_values - bs_price)
 
     def convergence_study(
         self,

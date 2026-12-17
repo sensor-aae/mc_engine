@@ -22,9 +22,10 @@ async def price_option_endpoint(request: PricingRequest) -> PricingResponse:
 
     American options use Longstaff–Schwartz with exercise on the simulation
     grid. Use at least two paths and two steps. Antithetic sampling is
-    supported, and control variates are available only for European options.
-    For American options the confidence interval measures sampling error
-    conditional on the fitted exercise policy.
+    supported. The control variate uses the matching European payoff and
+    can be combined with antithetic sampling. For American options the
+    confidence interval measures sampling error conditional on the fitted
+    exercise policy and any fitted control coefficient.
 
     **Example Request:**
     ```json

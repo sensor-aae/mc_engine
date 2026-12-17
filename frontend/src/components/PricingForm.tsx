@@ -83,7 +83,7 @@ export default function PricingForm({ onSubmit, isLoading }: PricingFormProps) {
         steps,
         variance_reduction: {
           antithetic,
-          control_variate: !isAmericanOption && controlVariate,
+          control_variate: controlVariate,
         },
       },
     };
@@ -298,8 +298,7 @@ export default function PricingForm({ onSubmit, isLoading }: PricingFormProps) {
             <label className="flex items-center space-x-2">
               <input
                 type="checkbox"
-                checked={!isAmericanOption && controlVariate}
-                disabled={isAmericanOption}
+                checked={controlVariate}
                 onChange={(e) => setControlVariate(e.target.checked)}
                 className="h-4 w-4 text-primary-600 rounded"
               />

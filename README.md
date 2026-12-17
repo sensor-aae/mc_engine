@@ -15,7 +15,7 @@ A full-stack quantitative finance web application that combines a research-grade
 - Standard Monte Carlo simulation
 - Variance reduction techniques:
   - Antithetic variates
-  - Control variates (Black-Scholes benchmark)
+  - Control variates for European and American options (Black–Scholes benchmark)
 - 95% confidence intervals
 - Greeks computation (Delta via pathwise estimator)
 

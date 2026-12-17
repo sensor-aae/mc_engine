@@ -15,6 +15,7 @@ from mc_core import (
     black_scholes_put,
 )
 from mc_core.engine import VarianceReductionConfig
+from mc_core.volatility import TermStructureVol
 
 
 def binomial_price(*, is_call: bool, q: float) -> float:
@@ -77,3 +78,61 @@ class TestAmericanPricing(TestCase):
         present_values = 100 * np.exp(-0.05 * dates) - 50 * np.exp(-0.2 * dates)
         self.assertEqual(np.argmax(present_values), 5)
         self.assertAlmostEqual(result.price, present_values[5])
+
+    def test_control_variate_lowers_standard_error_for_put(self):
+        engine = MonteCarloEngine(GBMModel(100, 0.05, 0, ConstantVol(0.2)), seed=42)
+        payoff = AmericanPut(100)
+        benchmark = binomial_price(is_call=False, q=0)
+        for antithetic in (False, True):
+            with self.subTest(antithetic=antithetic):
+                plain = engine.price(
+                    payoff, 1, 40_000, 32, VarianceReductionConfig(antithetic=antithetic)
+                )
+                control = engine.price(
+                    payoff, 1, 40_000, 32,
+                    VarianceReductionConfig(antithetic=antithetic, control_variate=True),
+                    return_payoffs=True,
+                )
+                self.assertLess(control.stderr, plain.stderr)
+                self.assertAlmostEqual(control.price, benchmark, delta=0.18)
+                self.assertGreater(
+                    control.price, black_scholes_put(100, 100, 1, 0.05, 0, 0.2)
+                )
+                expected_stderr = np.std(control.raw_payoffs, ddof=1) / np.sqrt(40_000)
+                self.assertAlmostEqual(control.stderr, expected_stderr)
+
+    def test_control_variate_for_dividend_paying_call(self):
+        q = 0.1
+        engine = MonteCarloEngine(GBMModel(100, 0.05, q, ConstantVol(0.2)), seed=42)
+        payoff = AmericanCall(100)
+        plain = engine.price(payoff, 1, 40_000, 32)
+        control = engine.price(
+            payoff, 1, 40_000, 32, VarianceReductionConfig(control_variate=True)
+        )
+
+        self.assertLess(control.stderr, plain.stderr)
+        self.assertAlmostEqual(control.price, binomial_price(is_call=True, q=q), delta=0.18)
+        self.assertGreater(control.price, black_scholes_call(100, 100, 1, 0.05, q, 0.2))
+
+    def test_control_variate_uses_the_effective_term_structure_volatility(self):
+        vol = TermStructureVol(np.array([0.0, 0.5]), np.array([0.15, 0.3]))
+        engine = MonteCarloEngine(GBMModel(100, 0.05, 0, vol), seed=42)
+        result = engine.price(
+            AmericanCall(100), 1, 2_000, 16,
+            VarianceReductionConfig(antithetic=True, control_variate=True),
+        )
+
+        effective_sigma = np.sqrt((0.15**2 + 0.3**2) / 2)
+        self.assertAlmostEqual(
+            result.price, black_scholes_call(100, 100, 1, 0.05, 0, effective_sigma)
+        )
+        self.assertAlmostEqual(result.stderr, 0)
+
+    def test_control_variate_preserves_immediate_exercise_value(self):
+        engine = MonteCarloEngine(GBMModel(70, 0.05, 0, ConstantVol(0)), seed=42)
+        result = engine.price(
+            AmericanPut(100), 1, 256, 12, VarianceReductionConfig(control_variate=True)
+        )
+
+        self.assertEqual(result.price, 30)
+        self.assertEqual(result.stderr, 0)
