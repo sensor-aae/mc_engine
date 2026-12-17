@@ -1,5 +1,9 @@
 """Pricing service - bridge between API and mc_core engine."""
 
+import time
+
+import numpy as np
+
 from mc_core.volatility import ConstantVol, TermStructureVol
 from mc_core.models import GBMModel
 from mc_core.payoffs import (
@@ -89,7 +93,6 @@ def _create_vol_model(request: PricingRequest):
         sigma = vol_config.params.get("sigma", 0.2)
         return ConstantVol(sigma=sigma)
     elif vol_config.mode == VolMode.TERM_STRUCTURE:
-        import numpy as np
         times = np.array(vol_config.params.get("times", [0.0, 1.0]))
         sigmas = np.array(vol_config.params.get("sigmas", [0.2, 0.2]))
         return TermStructureVol(times=times, sigmas=sigmas)
@@ -113,6 +116,7 @@ def price_option(request: PricingRequest, compute_greeks: bool = True) -> Pricin
     PricingResponse
         Pricing result with price, CI, and optionally Greeks
     """
+    start = time.perf_counter()
     vol_model = _create_vol_model(request)
 
     model = GBMModel(
@@ -124,7 +128,12 @@ def price_option(request: PricingRequest, compute_greeks: bool = True) -> Pricin
 
     payoff = _create_payoff(request)
 
-    engine = MonteCarloEngine(model, seed=request.mc.seed)
+    is_european = isinstance(payoff, (EuropeanCall, EuropeanPut))
+    reuse_base_payoffs = compute_greeks and not is_european
+    seed = request.mc.seed
+    if reuse_base_payoffs and seed is None:
+        seed = np.random.SeedSequence().entropy
+    engine = MonteCarloEngine(model, seed=seed)
 
     vr_config = VarianceReductionConfig(
         antithetic=request.mc.variance_reduction.antithetic,
@@ -146,19 +155,19 @@ def price_option(request: PricingRequest, compute_greeks: bool = True) -> Pricin
         n_paths=request.mc.paths,
         n_steps=n_steps,
         variance_reduction=vr_config,
+        return_payoffs=reuse_base_payoffs,
     )
 
     greeks_response = None
-    if compute_greeks and request.product.type in [
-        ProductType.EUROPEAN_CALL,
-        ProductType.EUROPEAN_PUT,
-    ]:
-        greeks_estimator = GreeksEstimator(model, seed=request.mc.seed)
+    if compute_greeks:
+        greeks_estimator = GreeksEstimator(model, seed=seed)
         greeks_result = greeks_estimator.compute_all(
             payoff=payoff,
             T=request.product.T,
             n_paths=request.mc.paths,
-            n_steps=1,
+            n_steps=n_steps,
+            variance_reduction=vr_config,
+            base_payoffs=result.raw_payoffs,
         )
         greeks_response = GreeksResponse(
             delta=greeks_result.delta,
@@ -171,6 +180,6 @@ def price_option(request: PricingRequest, compute_greeks: bool = True) -> Pricin
         stderr=result.stderr,
         ci95=result.ci95,
         greeks=greeks_response,
-        runtime_ms=result.runtime_ms,
+        runtime_ms=(time.perf_counter() - start) * 1000,
         n_paths=result.n_paths,
     )

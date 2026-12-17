@@ -112,7 +112,7 @@ class MCConfig(BaseModel):
 
     paths: int = Field(
         100000,
-        gt=0,
+        ge=2,
         le=1_000_000,
         description="Number of Monte Carlo paths"
     )

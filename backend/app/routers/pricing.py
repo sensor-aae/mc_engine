@@ -17,7 +17,8 @@ async def price_option_endpoint(request: PricingRequest) -> PricingResponse:
     market parameters, volatility settings, and Monte Carlo configuration.
 
     Returns the option price, standard error, 95% confidence interval,
-    and optionally Greeks (for European options).
+    and estimates of delta, gamma, and vega. Vega is per unit of volatility,
+    or per unit of a parallel shift for a volatility term structure.
 
     American options use Longstaff–Schwartz with exercise on the simulation
     grid. Use at least two paths and two steps. Antithetic sampling is

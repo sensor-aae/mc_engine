@@ -3,17 +3,28 @@ Greeks estimation using Monte Carlo methods.
 
 Implements:
 - Pathwise (IPA) estimators for smooth payoffs
-- Likelihood Ratio (LR) estimators for non-smooth payoffs
+- Likelihood Ratio (LR) estimators for terminal payoffs
+- Common-random-number repricing for all supported option types
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Optional
 import numpy as np
 from numpy.typing import NDArray
 
+from mc_core.engine import MonteCarloEngine, VarianceReductionConfig
 from mc_core.models import GBMModel
-from mc_core.payoffs import Payoff
-from mc_core.volatility import ConstantVol
+from mc_core.payoffs import (
+    AmericanOption,
+    BarrierCall,
+    BarrierPut,
+    BarrierType,
+    EuropeanCall,
+    EuropeanPut,
+    Payoff,
+)
+from mc_core.volatility import ConstantVol, TermStructureVol, VolModel
 
 
 @dataclass
@@ -245,115 +256,149 @@ class GreeksEstimator:
             gamma=float(np.mean(samples)), gamma_stderr=self._standard_error(samples)
         )
 
+    def _discounted_samples(
+        self,
+        payoff: Payoff | AmericanOption,
+        T: float,
+        n_paths: int,
+        n_steps: int,
+        seed: int,
+        variance_reduction: VarianceReductionConfig | None = None,
+        *,
+        spot: float | None = None,
+        volatility: VolModel | None = None,
+    ) -> NDArray[np.float64]:
+        model = GBMModel(
+            S0=self._model.S0 if spot is None else spot,
+            r=self._model.r,
+            q=self._model.q,
+            vol_model=self._model.vol_model if volatility is None else volatility,
+        )
+        result = MonteCarloEngine(model, seed=seed).price(
+            payoff, T, n_paths, n_steps, variance_reduction, return_payoffs=True
+        )
+        assert result.raw_payoffs is not None
+        return result.raw_payoffs
+
+    def _vega_samples(
+        self, reprice: Callable[..., NDArray[np.float64]], bump_size: float
+    ) -> NDArray[np.float64]:
+        vol = self._model.vol_model
+        if isinstance(vol, ConstantVol):
+            sigma = vol.sigma
+            h = min(bump_size, sigma) if sigma > 0 else bump_size
+            up = ConstantVol(sigma + h)
+            down = ConstantVol(max(sigma - h, 0.0))
+            width = up.sigma - down.sigma
+        elif isinstance(vol, TermStructureVol):
+            sigmas = vol.sigmas
+            # Shift every point by the same amount. Use a forward difference
+            # near zero so the shifted curve still has nonnegative volatility.
+            symmetric = sigmas.min() >= bump_size
+            width = 2 * bump_size if symmetric else bump_size
+            up = TermStructureVol(vol.times, sigmas + bump_size)
+            down = TermStructureVol(vol.times, sigmas - bump_size) if symmetric else vol
+        else:
+            raise NotImplementedError("Vega requires a constant or term-structure volatility model")
+
+        return (reprice(volatility=up) - reprice(volatility=down)) / width
+
     def compute_vega(
         self,
-        payoff: Payoff,
+        payoff: Payoff | AmericanOption,
         T: float,
         n_paths: int,
         n_steps: int = 1,
         bump_size: float = 0.01,
     ) -> GreeksResult:
-        """
-        Compute vega using finite difference.
-
-        Vega = (V(σ+h) - V(σ-h)) / (2h), with a smaller bump near zero
-        and a forward difference at zero volatility.
-
-        Parameters
-        ----------
-        payoff : Payoff
-            Option payoff specification
-        T : float
-            Time to maturity
-        n_paths : int
-            Number of Monte Carlo paths
-        n_steps : int
-            Number of time steps
-        bump_size : float
-            Absolute bump size for volatility
-
-        Returns
-        -------
-        GreeksResult
-            Result with vega estimate
-        """
-        if not isinstance(self._model.vol_model, ConstantVol):
-            raise NotImplementedError("Vega computation requires constant volatility")
-
-        sigma = self._model.vol_model.sigma
-        h = min(bump_size, sigma) if sigma > 0 else bump_size
-
-        from mc_core.engine import MonteCarloEngine
-
-        vol_up = ConstantVol(sigma + h)
-        vol_down = ConstantVol(max(sigma - h, 0.0))
-
-        model_up = GBMModel(
-            S0=self._model.S0,
-            r=self._model.r,
-            q=self._model.q,
-            vol_model=vol_up,
-        )
-        model_down = GBMModel(
-            S0=self._model.S0,
-            r=self._model.r,
-            q=self._model.q,
-            vol_model=vol_down,
-        )
-
+        """Estimate vega per unit of volatility, using a parallel curve shift if needed."""
+        if not np.isfinite(bump_size) or bump_size <= 0:
+            raise ValueError("Volatility bump must be finite and positive")
         seed = self._paired_seed()
-        engine_up = MonteCarloEngine(model_up, seed=seed)
-        engine_down = MonteCarloEngine(model_down, seed=seed)
-        payoffs_up = engine_up.price(
-            payoff, T, n_paths, n_steps, return_payoffs=True
-        ).raw_payoffs
-        payoffs_down = engine_down.price(
-            payoff, T, n_paths, n_steps, return_payoffs=True
-        ).raw_payoffs
-        assert payoffs_up is not None and payoffs_down is not None
-        samples = (payoffs_up - payoffs_down) / (vol_up.sigma - vol_down.sigma)
-        return GreeksResult(
-            vega=float(np.mean(samples)), vega_stderr=self._standard_error(samples)
-        )
+
+        def reprice(*, volatility: VolModel) -> NDArray[np.float64]:
+            return self._discounted_samples(payoff, T, n_paths, n_steps, seed, volatility=volatility)
+
+        samples = self._vega_samples(reprice, bump_size)
+        return GreeksResult(vega=float(np.mean(samples)), vega_stderr=self._standard_error(samples))
+
+    def _spot_stencil(self, payoff: Payoff | AmericanOption, h: float) -> int:
+        """Use a one-sided stencil if a bump would change the time-zero barrier event."""
+        if not isinstance(payoff, (BarrierCall, BarrierPut)):
+            return 0
+
+        spot, barrier = self._model.S0, payoff.barrier
+        upward = payoff.barrier_type in (BarrierType.UP_AND_IN, BarrierType.UP_AND_OUT)
+        if spot - h <= barrier <= spot + h:
+            if spot == barrier:
+                return 1 if upward else -1
+            return 1 if spot > barrier else -1
+        return 0
 
     def compute_all(
         self,
-        payoff: Payoff,
+        payoff: Payoff | AmericanOption,
         T: float,
         n_paths: int,
         n_steps: int = 1,
+        *,
+        variance_reduction: VarianceReductionConfig | None = None,
+        base_payoffs: NDArray[np.float64] | None = None,
     ) -> GreeksResult:
+        """Estimate delta, gamma and vega using the same simulation grid as the price.
+
+        If supplied, base_payoffs must come from this model with the same seed,
+        path count, step count, and variance-reduction settings.
         """
-        Compute all available Greeks.
+        if isinstance(payoff, (EuropeanCall, EuropeanPut)):
+            delta = self.compute_delta(payoff, T, n_paths, n_steps)
+            gamma = self.compute_gamma(payoff, T, n_paths, n_steps)
+            vega = GreeksResult()
+            if isinstance(self._model.vol_model, (ConstantVol, TermStructureVol)):
+                vega = self.compute_vega(payoff, T, n_paths, n_steps)
+            return GreeksResult(
+                delta=delta.delta,
+                gamma=gamma.gamma,
+                vega=vega.vega,
+                delta_stderr=delta.delta_stderr,
+                gamma_stderr=gamma.gamma_stderr,
+                vega_stderr=vega.vega_stderr,
+            )
 
-        Parameters
-        ----------
-        payoff : Payoff
-            Option payoff specification
-        T : float
-            Time to maturity
-        n_paths : int
-            Number of Monte Carlo paths
-        n_steps : int
-            Number of time steps
+        seed = self._paired_seed()
+        if base_payoffs is not None and (self._seed is None or len(base_payoffs) != n_paths):
+            raise ValueError("Base payoffs require a matching seed and path count")
 
-        Returns
-        -------
-        GreeksResult
-            Result with all computed Greeks
-        """
-        delta_result = self.compute_delta(payoff, T, n_paths, n_steps)
-        gamma_result = self.compute_gamma(payoff, T, n_paths, n_steps)
+        def reprice(
+            *, spot: float | None = None, volatility: VolModel | None = None
+        ) -> NDArray[np.float64]:
+            return self._discounted_samples(
+                payoff, T, n_paths, n_steps, seed, variance_reduction,
+                spot=spot, volatility=volatility,
+            )
 
-        vega_result = GreeksResult()
-        if isinstance(self._model.vol_model, ConstantVol):
-            vega_result = self.compute_vega(payoff, T, n_paths, n_steps)
+        spot = self._model.S0
+        h = 0.01 * spot
+        base = reprice() if base_payoffs is None else base_payoffs
+        direction = self._spot_stencil(payoff, h)
+        if direction:
+            step = direction * h
+            first_move = reprice(spot=spot + step) - base
+            second_move = reprice(spot=spot + 2 * step) - base
+            delta_samples = (4 * first_move - second_move) / (2 * step)
+            gamma_samples = (second_move - 2 * first_move) / h**2
+        else:
+            up_move = reprice(spot=spot + h) - base
+            down_move = reprice(spot=spot - h) - base
+            delta_samples = (up_move - down_move) / (2 * h)
+            gamma_samples = (up_move + down_move) / h**2
 
+        vega_samples = self._vega_samples(reprice, bump_size=0.01)
         return GreeksResult(
-            delta=delta_result.delta,
-            delta_stderr=delta_result.delta_stderr,
-            gamma=gamma_result.gamma,
-            gamma_stderr=gamma_result.gamma_stderr,
-            vega=vega_result.vega,
-            vega_stderr=vega_result.vega_stderr,
+            delta=float(np.mean(delta_samples)),
+            gamma=float(np.mean(gamma_samples)),
+            vega=float(np.mean(vega_samples)),
+            delta_stderr=self._standard_error(delta_samples),
+            gamma_stderr=self._standard_error(gamma_samples),
+            vega_stderr=self._standard_error(vega_samples),
         )

@@ -73,7 +73,7 @@ export default function ResultsPanel({ result, error }: ResultsPanelProps) {
 
       {result.greeks && (
         <div className="card">
-          <h2 className="text-lg font-semibold mb-4">Greeks</h2>
+          <h2 className="text-lg font-semibold mb-4">Estimated Greeks</h2>
           <div className="grid grid-cols-3 gap-4">
             <div>
               <div className="text-sm text-gray-500">Delta (Δ)</div>
@@ -95,9 +95,10 @@ export default function ResultsPanel({ result, error }: ResultsPanelProps) {
               <div className="text-sm text-gray-500">Vega (ν)</div>
               <div className="text-xl font-semibold">
                 {result.greeks.vega !== null
-                  ? result.greeks.vega.toFixed(4)
+                  ? (result.greeks.vega / 100).toFixed(4)
                   : "N/A"}
               </div>
+              <div className="text-xs text-gray-500">Per 1 volatility percentage point</div>
             </div>
           </div>
         </div>

@@ -329,6 +329,10 @@ class BarrierCall(Payoff):
         return self._barrier
 
     @property
+    def barrier_type(self) -> BarrierType:
+        return self._barrier_type
+
+    @property
     def option_type(self) -> OptionType:
         return OptionType.CALL
 
@@ -390,6 +394,10 @@ class BarrierPut(Payoff):
     @property
     def barrier(self) -> float:
         return self._barrier
+
+    @property
+    def barrier_type(self) -> BarrierType:
+        return self._barrier_type
 
     @property
     def option_type(self) -> OptionType:
