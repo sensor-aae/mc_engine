@@ -1,7 +1,5 @@
 """Pricing service - bridge between API and mc_core engine."""
 
-from typing import Optional
-
 from mc_core.volatility import ConstantVol, TermStructureVol
 from mc_core.models import GBMModel
 from mc_core.payoffs import (
@@ -149,16 +147,16 @@ def price_option(request: PricingRequest, compute_greeks: bool = True) -> Pricin
         ProductType.EUROPEAN_PUT,
     ]:
         greeks_estimator = GreeksEstimator(model, seed=request.mc.seed)
-        greeks_result = greeks_estimator.compute_delta(
+        greeks_result = greeks_estimator.compute_all(
             payoff=payoff,
             T=request.product.T,
-            n_paths=min(request.mc.paths, 50000),
+            n_paths=request.mc.paths,
             n_steps=1,
         )
         greeks_response = GreeksResponse(
             delta=greeks_result.delta,
-            gamma=None,
-            vega=None,
+            gamma=greeks_result.gamma,
+            vega=greeks_result.vega,
         )
 
     return PricingResponse(

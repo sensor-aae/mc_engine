@@ -11,8 +11,8 @@ from typing import Optional
 import numpy as np
 from numpy.typing import NDArray
 
-from mc_core.models import GBMModel, SimulationPaths
-from mc_core.payoffs import Payoff, EuropeanCall, EuropeanPut, OptionType
+from mc_core.models import GBMModel
+from mc_core.payoffs import Payoff
 from mc_core.volatility import ConstantVol
 
 
@@ -111,15 +111,28 @@ class GreeksEstimator:
             Result with delta estimate and standard error
         """
         if method == "pathwise":
-            return self._pathwise_delta(payoff, T, n_paths, n_steps)
+            samples = self._pathwise_delta_samples(payoff, T, n_paths, n_steps)
         elif method == "likelihood_ratio":
-            return self._lr_delta(payoff, T, n_paths, n_steps)
+            samples = self._lr_delta_samples(payoff, T, n_paths, n_steps)
         else:
             raise ValueError(f"Unknown method: {method}")
+        return GreeksResult(
+            delta=float(np.mean(samples)), delta_stderr=self._standard_error(samples)
+        )
 
-    def _pathwise_delta(
+    @staticmethod
+    def _standard_error(samples: NDArray[np.float64]) -> Optional[float]:
+        if len(samples) < 2:
+            return None
+        return float(np.std(samples, ddof=1) / np.sqrt(len(samples)))
+
+    def _paired_seed(self) -> int:
+        # An unseeded estimate still needs the same draws on both sides of a bump.
+        return self._seed if self._seed is not None else np.random.SeedSequence().entropy
+
+    def _pathwise_delta_samples(
         self, payoff: Payoff, T: float, n_paths: int, n_steps: int
-    ) -> GreeksResult:
+    ) -> NDArray[np.float64]:
         """
         Compute delta using pathwise (IPA) method.
 
@@ -134,19 +147,14 @@ class GreeksEstimator:
         payoff_derivative = payoff.payoff_derivative(paths, dST_dS0)
 
         if payoff_derivative is None:
-            return self._lr_delta(payoff, T, n_paths, n_steps)
+            return self._lr_delta_samples(payoff, T, n_paths, n_steps)
 
         discount = np.exp(-self._model.r * T)
-        delta_samples = discount * payoff_derivative
+        return discount * payoff_derivative
 
-        delta = float(np.mean(delta_samples))
-        delta_stderr = float(np.std(delta_samples, ddof=1) / np.sqrt(n_paths))
-
-        return GreeksResult(delta=delta, delta_stderr=delta_stderr)
-
-    def _lr_delta(
+    def _lr_delta_samples(
         self, payoff: Payoff, T: float, n_paths: int, n_steps: int
-    ) -> GreeksResult:
+    ) -> NDArray[np.float64]:
         """
         Compute delta using likelihood ratio method.
 
@@ -178,12 +186,7 @@ class GreeksEstimator:
         score = (log_return - drift) / (S0 * sigma**2 * T)
 
         discount = np.exp(-r * T)
-        delta_samples = discount * payoffs * score
-
-        delta = float(np.mean(delta_samples))
-        delta_stderr = float(np.std(delta_samples, ddof=1) / np.sqrt(n_paths))
-
-        return GreeksResult(delta=delta, delta_stderr=delta_stderr)
+        return discount * payoffs * score
 
     def compute_gamma(
         self,
@@ -232,22 +235,15 @@ class GreeksEstimator:
             vol_model=self._model.vol_model,
         )
 
-        estimator_up = GreeksEstimator(model_up, seed=self._seed)
-        estimator_down = GreeksEstimator(model_down, seed=self._seed)
-
-        delta_up = estimator_up.compute_delta(payoff, T, n_paths, n_steps)
-        delta_down = estimator_down.compute_delta(payoff, T, n_paths, n_steps)
-
-        if delta_up.delta is not None and delta_down.delta is not None:
-            gamma = (delta_up.delta - delta_down.delta) / (2 * h)
-            gamma_stderr = None
-            if delta_up.delta_stderr is not None and delta_down.delta_stderr is not None:
-                gamma_stderr = np.sqrt(
-                    delta_up.delta_stderr**2 + delta_down.delta_stderr**2
-                ) / (2 * h)
-            return GreeksResult(gamma=gamma, gamma_stderr=gamma_stderr)
-
-        return GreeksResult()
+        seed = self._paired_seed()
+        estimator_up = GreeksEstimator(model_up, seed=seed)
+        estimator_down = GreeksEstimator(model_down, seed=seed)
+        delta_up = estimator_up._pathwise_delta_samples(payoff, T, n_paths, n_steps)
+        delta_down = estimator_down._pathwise_delta_samples(payoff, T, n_paths, n_steps)
+        samples = (delta_up - delta_down) / (2 * h)
+        return GreeksResult(
+            gamma=float(np.mean(samples)), gamma_stderr=self._standard_error(samples)
+        )
 
     def compute_vega(
         self,
@@ -260,7 +256,8 @@ class GreeksEstimator:
         """
         Compute vega using finite difference.
 
-        Vega = (V(σ+h) - V(σ-h)) / (2h)
+        Vega = (V(σ+h) - V(σ-h)) / (2h), with a smaller bump near zero
+        and a forward difference at zero volatility.
 
         Parameters
         ----------
@@ -284,12 +281,12 @@ class GreeksEstimator:
             raise NotImplementedError("Vega computation requires constant volatility")
 
         sigma = self._model.vol_model.sigma
-        h = bump_size
+        h = min(bump_size, sigma) if sigma > 0 else bump_size
 
         from mc_core.engine import MonteCarloEngine
 
         vol_up = ConstantVol(sigma + h)
-        vol_down = ConstantVol(max(sigma - h, 0.001))
+        vol_down = ConstantVol(max(sigma - h, 0.0))
 
         model_up = GBMModel(
             S0=self._model.S0,
@@ -304,16 +301,20 @@ class GreeksEstimator:
             vol_model=vol_down,
         )
 
-        engine_up = MonteCarloEngine(model_up, seed=self._seed)
-        engine_down = MonteCarloEngine(model_down, seed=self._seed)
-
-        result_up = engine_up.price(payoff, T, n_paths, n_steps)
-        result_down = engine_down.price(payoff, T, n_paths, n_steps)
-
-        vega = (result_up.price - result_down.price) / (2 * h)
-        vega_stderr = np.sqrt(result_up.stderr**2 + result_down.stderr**2) / (2 * h)
-
-        return GreeksResult(vega=vega, vega_stderr=vega_stderr)
+        seed = self._paired_seed()
+        engine_up = MonteCarloEngine(model_up, seed=seed)
+        engine_down = MonteCarloEngine(model_down, seed=seed)
+        payoffs_up = engine_up.price(
+            payoff, T, n_paths, n_steps, return_payoffs=True
+        ).raw_payoffs
+        payoffs_down = engine_down.price(
+            payoff, T, n_paths, n_steps, return_payoffs=True
+        ).raw_payoffs
+        assert payoffs_up is not None and payoffs_down is not None
+        samples = (payoffs_up - payoffs_down) / (vol_up.sigma - vol_down.sigma)
+        return GreeksResult(
+            vega=float(np.mean(samples)), vega_stderr=self._standard_error(samples)
+        )
 
     def compute_all(
         self,
