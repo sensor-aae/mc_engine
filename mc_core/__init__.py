@@ -7,7 +7,7 @@ using Monte Carlo simulation methods.
 
 from mc_core.volatility import VolModel, ConstantVol
 from mc_core.models import GBMModel
-from mc_core.payoffs import Payoff, EuropeanCall, EuropeanPut
+from mc_core.payoffs import AmericanCall, AmericanPut, EuropeanCall, EuropeanPut, Payoff
 from mc_core.engine import MonteCarloEngine, PricingResult
 from mc_core.black_scholes import black_scholes_call, black_scholes_put, bs_delta
 
@@ -20,6 +20,8 @@ __all__ = [
     "Payoff",
     "EuropeanCall",
     "EuropeanPut",
+    "AmericanCall",
+    "AmericanPut",
     "MonteCarloEngine",
     "PricingResult",
     "black_scholes_call",

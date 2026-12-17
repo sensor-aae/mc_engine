@@ -6,6 +6,7 @@ A full-stack quantitative finance web application that combines a research-grade
 
 ### Supported Products
 - **European Options** (Call/Put)
+- **American Options** (Call/Put, Longstaff–Schwartz early exercise)
 - **Asian Options** (Arithmetic Average)
 - **Barrier Options** (Up/Down, In/Out)
 - **Digital Options** (Cash-or-Nothing)

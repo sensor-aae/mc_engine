@@ -6,6 +6,9 @@ from mc_core.payoffs import (
     Payoff,
     EuropeanCall,
     EuropeanPut,
+    AmericanOption,
+    AmericanCall,
+    AmericanPut,
     AsianCall,
     AsianPut,
     BarrierCall,
@@ -41,7 +44,7 @@ def _get_barrier_type(
     return mapping[(direction, knock_type)]
 
 
-def _create_payoff(request: PricingRequest) -> Payoff:
+def _create_payoff(request: PricingRequest) -> Payoff | AmericanOption:
     """Create appropriate payoff object from request."""
     product = request.product
     K = product.K
@@ -50,6 +53,10 @@ def _create_payoff(request: PricingRequest) -> Payoff:
         return EuropeanCall(K=K)
     elif product.type == ProductType.EUROPEAN_PUT:
         return EuropeanPut(K=K)
+    elif product.type == ProductType.AMERICAN_CALL:
+        return AmericanCall(K=K)
+    elif product.type == ProductType.AMERICAN_PUT:
+        return AmericanPut(K=K)
     elif product.type == ProductType.ASIAN_CALL:
         return AsianCall(K=K)
     elif product.type == ProductType.ASIAN_PUT:

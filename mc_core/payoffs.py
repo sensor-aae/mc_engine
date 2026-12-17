@@ -177,6 +177,43 @@ class EuropeanPut(Payoff):
         return f"EuropeanPut(K={self._K})"
 
 
+class AmericanOption(ABC):
+    """Vanilla option whose holder can exercise before or at maturity."""
+
+    @property
+    @abstractmethod
+    def option_type(self) -> OptionType:
+        """Option type (call or put)."""
+
+    def __init__(self, K: float):
+        if not np.isfinite(K) or K <= 0:
+            raise ValueError(f"Strike must be finite and positive, got {K}")
+        self._K = K
+
+    @property
+    def strike(self) -> float:
+        return self._K
+
+    def exercise_value(self, spots: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Compute intrinsic value at an exercise date."""
+        difference = spots - self.strike
+        if self.option_type is OptionType.PUT:
+            difference = -difference
+        return np.maximum(difference, 0.0)
+
+
+class AmericanCall(AmericanOption):
+    """American call option."""
+
+    option_type = OptionType.CALL
+
+
+class AmericanPut(AmericanOption):
+    """American put option."""
+
+    option_type = OptionType.PUT
+
+
 class AsianCall(Payoff):
     """
     Asian call option payoff (arithmetic average).

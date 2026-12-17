@@ -11,8 +11,9 @@ import time
 import numpy as np
 from numpy.typing import NDArray
 
+from mc_core.american import AmericanExercisePolicy
 from mc_core.models import GBMModel, SimulationPaths
-from mc_core.payoffs import Payoff, EuropeanCall, EuropeanPut, OptionType
+from mc_core.payoffs import AmericanOption, EuropeanCall, EuropeanPut, OptionType, Payoff
 from mc_core.volatility import ConstantVol
 from mc_core.black_scholes import black_scholes_call, black_scholes_put
 
@@ -71,6 +72,7 @@ class MonteCarloEngine:
     - Standard Monte Carlo simulation
     - Antithetic variates
     - Control variates (using Black-Scholes as benchmark)
+    - Longstaff–Schwartz exercise for American options
     - Confidence interval estimation
 
     Parameters
@@ -105,7 +107,7 @@ class MonteCarloEngine:
 
     def price(
         self,
-        payoff: Payoff,
+        payoff: Payoff | AmericanOption,
         T: float,
         n_paths: int,
         n_steps: int = 1,
@@ -117,14 +119,15 @@ class MonteCarloEngine:
 
         Parameters
         ----------
-        payoff : Payoff
+        payoff : Payoff or AmericanOption
             Option payoff specification
         T : float
             Time to maturity (in years)
         n_paths : int
             Number of Monte Carlo paths
         n_steps : int, default 1
-            Number of time steps (use >1 for path-dependent options)
+            Number of time steps. American options require at least two steps
+            and may exercise at time zero and on the simulated time grid.
         variance_reduction : VarianceReductionConfig, optional
             Variance reduction configuration
         return_payoffs : bool, default False
@@ -144,8 +147,16 @@ class MonteCarloEngine:
         if variance_reduction is None:
             variance_reduction = VarianceReductionConfig()
 
-        discount = np.exp(-self._model.r * T)
+        rng = np.random.default_rng(self._seed)
+        american_policy = None
+        if isinstance(payoff, AmericanOption):
+            if n_paths < 2 or n_steps < 2:
+                raise ValueError("American options require at least two paths and two steps")
+            if variance_reduction.control_variate:
+                raise ValueError("Control variates are unavailable for American options")
+            american_policy = self._fit_american_policy(payoff, T, n_paths, n_steps, rng)
 
+        discount = np.exp(-self._model.r * T)
         use_antithetic = variance_reduction.antithetic
 
         use_control = (
@@ -158,7 +169,6 @@ class MonteCarloEngine:
         paths_per_batch = n_paths if use_control else max(
             1, 1_000_000 // (n_steps * (2 if use_antithetic else 1))
         )
-        rng = np.random.default_rng(self._seed)
         discounted_payoffs = np.empty(n_paths, dtype=np.float64)
         for offset in range(0, n_paths, paths_per_batch):
             count = min(paths_per_batch, n_paths - offset)
@@ -169,10 +179,14 @@ class MonteCarloEngine:
                 seed=rng,
                 antithetic=use_antithetic,
             )
-            payoffs = discount * payoff.compute(paths)
+            if isinstance(payoff, AmericanOption):
+                assert american_policy is not None
+                payoffs = american_policy.discounted_payoffs(payoff, paths, self._model.r)
+            else:
+                payoffs = discount * payoff.compute(paths)
             if use_antithetic:
                 payoffs = 0.5 * (payoffs[:count] + payoffs[count:])
-            if use_control:
+            if use_control and isinstance(payoff, (EuropeanCall, EuropeanPut)):
                 payoffs = self._apply_control_variate(payoffs, payoff, T, paths)
             discounted_payoffs[offset:offset + count] = payoffs
             del paths
@@ -196,10 +210,37 @@ class MonteCarloEngine:
             raw_payoffs=discounted_payoffs if return_payoffs else None,
         )
 
+    def _fit_american_policy(
+        self,
+        payoff: AmericanOption,
+        T: float,
+        n_paths: int,
+        n_steps: int,
+        rng: np.random.Generator,
+    ) -> AmericanExercisePolicy:
+        # With no dividends and nonnegative rates, holding a call to expiry is optimal.
+        if (
+            payoff.option_type is OptionType.CALL
+            and self._model.q <= 0
+            and self._model.r >= 0
+        ):
+            return AmericanExercisePolicy([])
+
+        # Bound the training matrix independently of the batched pricing paths.
+        training_count = min(n_paths, max(2, 4_000_000 // (n_steps + 1)))
+        training_paths = self._model.simulate(training_count, n_steps, T, seed=rng)
+        policy = AmericanExercisePolicy.fit(payoff, training_paths, self._model.r)
+        del training_paths
+
+        selection_paths = self._model.simulate(
+            max(2, training_count // 2), n_steps, T, seed=rng
+        )
+        return policy.select(payoff, selection_paths, self._model.r)
+
     def _apply_control_variate(
         self,
         discounted_payoffs: NDArray[np.float64],
-        payoff: Payoff,
+        payoff: EuropeanCall | EuropeanPut,
         T: float,
         paths: SimulationPaths,
     ) -> NDArray[np.float64]:
@@ -253,7 +294,7 @@ class MonteCarloEngine:
 
     def convergence_study(
         self,
-        payoff: Payoff,
+        payoff: Payoff | AmericanOption,
         T: float,
         path_counts: list[int],
         n_steps: int = 1,
@@ -267,7 +308,7 @@ class MonteCarloEngine:
 
         Parameters
         ----------
-        payoff : Payoff
+        payoff : Payoff or AmericanOption
             Option payoff specification
         T : float
             Time to maturity

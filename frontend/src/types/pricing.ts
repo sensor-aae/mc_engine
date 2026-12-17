@@ -1,6 +1,8 @@
 export type ProductType =
   | "EUROPEAN_CALL"
   | "EUROPEAN_PUT"
+  | "AMERICAN_CALL"
+  | "AMERICAN_PUT"
   | "ASIAN_CALL"
   | "ASIAN_PUT"
   | "BARRIER_CALL"

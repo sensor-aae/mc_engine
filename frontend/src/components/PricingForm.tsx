@@ -17,6 +17,8 @@ interface PricingFormProps {
 const PRODUCT_TYPES: { value: ProductType; label: string }[] = [
   { value: "EUROPEAN_CALL", label: "European Call" },
   { value: "EUROPEAN_PUT", label: "European Put" },
+  { value: "AMERICAN_CALL", label: "American Call" },
+  { value: "AMERICAN_PUT", label: "American Put" },
   { value: "ASIAN_CALL", label: "Asian Call (Arithmetic)" },
   { value: "ASIAN_PUT", label: "Asian Put (Arithmetic)" },
   { value: "BARRIER_CALL", label: "Barrier Call" },
@@ -43,6 +45,8 @@ export default function PricingForm({ onSubmit, isLoading }: PricingFormProps) {
   const [barrierKnockType, setBarrierKnockType] = useState<BarrierKnockType>("OUT");
   const [digitalPayout, setDigitalPayout] = useState(1.0);
 
+  const isAmericanOption =
+    productType === "AMERICAN_CALL" || productType === "AMERICAN_PUT";
   const isBarrierOption =
     productType === "BARRIER_CALL" || productType === "BARRIER_PUT";
   const isDigitalOption =
@@ -79,7 +83,7 @@ export default function PricingForm({ onSubmit, isLoading }: PricingFormProps) {
         steps,
         variance_reduction: {
           antithetic,
-          control_variate: controlVariate,
+          control_variate: !isAmericanOption && controlVariate,
         },
       },
     };
@@ -273,7 +277,7 @@ export default function PricingForm({ onSubmit, isLoading }: PricingFormProps) {
               value={steps}
               onChange={(e) => setSteps(parseInt(e.target.value))}
               step="1"
-              min="1"
+              min={isAmericanOption ? 2 : 1}
               max="1000"
               className="input-field"
             />
@@ -294,7 +298,8 @@ export default function PricingForm({ onSubmit, isLoading }: PricingFormProps) {
             <label className="flex items-center space-x-2">
               <input
                 type="checkbox"
-                checked={controlVariate}
+                checked={!isAmericanOption && controlVariate}
+                disabled={isAmericanOption}
                 onChange={(e) => setControlVariate(e.target.checked)}
                 className="h-4 w-4 text-primary-600 rounded"
               />

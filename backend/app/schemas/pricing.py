@@ -9,6 +9,8 @@ class ProductType(str, Enum):
     """Supported option product types."""
     EUROPEAN_CALL = "EUROPEAN_CALL"
     EUROPEAN_PUT = "EUROPEAN_PUT"
+    AMERICAN_CALL = "AMERICAN_CALL"
+    AMERICAN_PUT = "AMERICAN_PUT"
     ASIAN_CALL = "ASIAN_CALL"
     ASIAN_PUT = "ASIAN_PUT"
     BARRIER_CALL = "BARRIER_CALL"

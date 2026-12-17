@@ -21,7 +21,7 @@ app = FastAPI(
     A research-grade Monte Carlo pricing engine for derivatives.
 
     ## Features
-    - European, Asian, Barrier, and Digital options
+    - European, American, Asian, Barrier, and Digital options
     - Variance reduction (antithetic variates, control variates)
     - Confidence intervals and Greeks
     - Multiple volatility models

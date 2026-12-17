@@ -1,7 +1,6 @@
 """Pricing API router."""
 
 from fastapi import APIRouter, HTTPException
-from pydantic import ValidationError
 
 from backend.app.schemas.pricing import PricingRequest, PricingResponse
 from backend.app.services.pricing import price_option
@@ -19,6 +18,12 @@ async def price_option_endpoint(request: PricingRequest) -> PricingResponse:
 
     Returns the option price, standard error, 95% confidence interval,
     and optionally Greeks (for European options).
+
+    American options use Longstaff–Schwartz with exercise on the simulation
+    grid. Use at least two paths and two steps. Antithetic sampling is
+    supported, and control variates are available only for European options.
+    For American options the confidence interval measures sampling error
+    conditional on the fitted exercise policy.
 
     **Example Request:**
     ```json
@@ -64,6 +69,8 @@ async def get_product_types():
         "product_types": [
             {"value": "EUROPEAN_CALL", "label": "European Call"},
             {"value": "EUROPEAN_PUT", "label": "European Put"},
+            {"value": "AMERICAN_CALL", "label": "American Call"},
+            {"value": "AMERICAN_PUT", "label": "American Put"},
             {"value": "ASIAN_CALL", "label": "Asian Call (Arithmetic)"},
             {"value": "ASIAN_PUT", "label": "Asian Put (Arithmetic)"},
             {"value": "BARRIER_CALL", "label": "Barrier Call"},
