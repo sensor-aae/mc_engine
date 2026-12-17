@@ -135,6 +135,10 @@ class MonteCarloEngine:
         PricingResult
             Pricing result with price, standard error, and confidence interval
         """
+        if n_paths <= 0:
+            raise ValueError(f"n_paths must be positive, got {n_paths}")
+        if n_steps <= 0:
+            raise ValueError(f"n_steps must be positive, got {n_steps}")
         start_time = time.perf_counter()
 
         if variance_reduction is None:
@@ -144,31 +148,36 @@ class MonteCarloEngine:
 
         use_antithetic = variance_reduction.antithetic
 
-        paths = self._model.simulate(
-            n_paths=n_paths,
-            n_steps=n_steps,
-            T=T,
-            seed=self._seed,
-            antithetic=use_antithetic,
+        use_control = (
+            variance_reduction.control_variate
+            and isinstance(self._model.vol_model, ConstantVol)
+            and isinstance(payoff, (EuropeanCall, EuropeanPut))
         )
-
-        raw_payoffs = payoff.compute(paths)
-        discounted_payoffs = discount * raw_payoffs
-
-        if use_antithetic:
-            n_original = n_paths
-            payoffs_pos = discounted_payoffs[:n_original]
-            payoffs_neg = discounted_payoffs[n_original:]
-            discounted_payoffs = 0.5 * (payoffs_pos + payoffs_neg)
-            actual_n_paths = n_original
-        else:
-            actual_n_paths = n_paths
-
-        if variance_reduction.control_variate:
-            discounted_payoffs = self._apply_control_variate(
-                discounted_payoffs, payoff, T, paths
+        # Limit the number of time-step values held in memory at once.
+        # The European control variate fits one coefficient across all paths.
+        paths_per_batch = n_paths if use_control else max(
+            1, 1_000_000 // (n_steps * (2 if use_antithetic else 1))
+        )
+        rng = np.random.default_rng(self._seed)
+        discounted_payoffs = np.empty(n_paths, dtype=np.float64)
+        for offset in range(0, n_paths, paths_per_batch):
+            count = min(paths_per_batch, n_paths - offset)
+            paths = self._model.simulate(
+                n_paths=count,
+                n_steps=n_steps,
+                T=T,
+                seed=rng,
+                antithetic=use_antithetic,
             )
+            payoffs = discount * payoff.compute(paths)
+            if use_antithetic:
+                payoffs = 0.5 * (payoffs[:count] + payoffs[count:])
+            if use_control:
+                payoffs = self._apply_control_variate(payoffs, payoff, T, paths)
+            discounted_payoffs[offset:offset + count] = payoffs
+            del paths
 
+        actual_n_paths = n_paths
         price = float(np.mean(discounted_payoffs))
         stderr = float(np.std(discounted_payoffs, ddof=1) / np.sqrt(actual_n_paths))
 
