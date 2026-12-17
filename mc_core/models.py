@@ -119,7 +119,7 @@ class GBMModel:
         n_paths: int,
         n_steps: int,
         T: float,
-        seed: Optional[int] = None,
+        seed: Optional[int | np.random.Generator] = None,
         antithetic: bool = False,
     ) -> SimulationPaths:
         """
@@ -136,8 +136,8 @@ class GBMModel:
             Number of time steps
         T : float
             Time to maturity (in years)
-        seed : int, optional
-            Random seed for reproducibility
+        seed : int or numpy.random.Generator, optional
+            Random seed or generator for reproducibility
         antithetic : bool, default False
             If True, use antithetic variates (returns 2*n_paths paths)
 
