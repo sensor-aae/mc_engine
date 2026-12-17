@@ -260,7 +260,7 @@ export default function PricingForm({ onSubmit, isLoading }: PricingFormProps) {
               type="number"
               value={paths}
               onChange={(e) => setPaths(parseInt(e.target.value))}
-              step="10000"
+              step="1"
               min="1000"
               max="1000000"
               className="input-field"
